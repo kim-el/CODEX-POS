@@ -16,6 +16,7 @@ class SimpleVoiceToText {
         // Debouncing for order processing
         this.orderProcessingTimeout = null;
         this.fullTranscription = '';
+        this.orderProcessed = false;
         
         this.initializeElements();
         this.loadConfig();
@@ -44,12 +45,20 @@ class SimpleVoiceToText {
     }
     
     async processCompleteOrder(transcription) {
+        if (this.orderProcessed) {
+            console.log('⏳ Order processing already in progress, skipping duplicate trigger.');
+            return;
+        }
+
+        this.orderProcessed = true;
+        let processedSuccessfully = false;
+
         // Process individual items as they appear
         console.log('🔍 Checking for new items to process...');
-        
+
         console.log('🚀 Processing complete order:', transcription);
         console.log('📤 Sending directly to POS via WebSocket...');
-        
+
         try {
             // Extract JSON from markdown code block - get the LAST complete JSON block
             let jsonString = transcription;
@@ -62,34 +71,36 @@ class SimpleVoiceToText {
                     console.log(`📋 Extracted JSON block ${jsonMatches.length} of ${jsonMatches.length}:`, jsonString);
                 }
             }
-            
+
             // Clean up the JSON string (fix common formatting issues)
             jsonString = jsonString
-                .replace(/(\d)\s+(\.\d+)/g, '$1$2')  // Fix "2 .50" -> "2.50"
-                .replace(/(\d)\s+(\.\d+)/g, '$1$2')  // Fix "3 .00" -> "3.00" (run twice for safety)
-                .replace(/}\s*,\s*]/g, '}]')          // Fix "}, ]" -> "}]"
-                .replace(/,\s*}/g, '}');             // Fix ", }" -> "}"
-            
+                .replace(/(\d)\s*\.\s*(\d+)/g, '$1.$2')  // Fix "2 . 50" or "2. 50" -> "2.50"
+                .replace(/}\s*,\s*]/g, '}]')            // Fix "}, ]" -> "}]"
+                .replace(/,\s*}/g, '}');                // Fix ", }" -> "}"
+
             console.log('🧹 Cleaned JSON:', jsonString);
-            
+
             // Parse the JSON response from transcription
             let jsonOrder;
             try {
                 jsonOrder = JSON.parse(jsonString);
+                jsonOrder = this.normalizeKeys(jsonOrder);
                 console.log('✅ Parsed JSON from transcription:', jsonOrder);
-                
-                // Convert base_price to price and clean up item names
+
                 if (jsonOrder.items) {
-                    // Try to align item names to menu names parsed from prompt
                     const promptText = this.promptInput ? this.promptInput.value : '';
                     const menuItems = this.extractMenuFromPrompt(promptText);
                     jsonOrder.items = jsonOrder.items.map(item => {
-                        const canon = this.getCanonicalMenuName(item.name, menuItems);
-                        const finalName = canon?.name || item.name.replace(/\s+/g, ' ').trim();
-                        const finalPrice = canon?.price != null ? canon.price : (item.base_price || item.price);
+                        const rawName = item.name ?? item.item ?? item.title ?? '';
+                        const canon = this.getCanonicalMenuName(rawName, menuItems);
+                        const finalName = canon?.name || String(rawName || '').replace(/\s+/g, ' ').trim() || 'Unknown item';
+                        const parsedQuantity = Number(item.quantity);
+                        const quantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
+                        const parsedPrice = Number(item.base_price ?? item.price ?? item.unit_price);
+                        const finalPrice = canon?.price != null ? canon.price : (Number.isFinite(parsedPrice) ? parsedPrice : 0);
                         return {
                             name: finalName,
-                            quantity: item.quantity,
+                            quantity,
                             price: finalPrice
                         };
                     });
@@ -100,7 +111,12 @@ class SimpleVoiceToText {
                 console.log('📝 Raw transcription:', transcription);
                 return;
             }
-            
+
+            if (!jsonOrder?.items || jsonOrder.items.length === 0) {
+                console.warn('⚠️ Parsed JSON did not contain any items.');
+                return;
+            }
+
             // Send JSON directly to POS via WebSocket
             if (this.posWebSocket && this.posWebSocket.readyState === WebSocket.OPEN) {
                 jsonOrder.items.forEach(item => {
@@ -115,20 +131,40 @@ class SimpleVoiceToText {
                     console.log('📤 Sending to POS via WebSocket:', message);
                     this.posWebSocket.send(JSON.stringify(message));
                 });
-                
+
                 console.log(`✅ Successfully sent ${jsonOrder.items.length} items to POS`);
                 // Clear transcription to prevent reprocessing
                 this.clearTranscription();
                 this.fullTranscription = '';
-                this.orderProcessed = false; // Reset for next order
+                processedSuccessfully = true;
             } else {
                 console.error('❌ WebSocket not connected to POS');
             }
         } catch (error) {
             console.error('❌ Error processing order:', error);
+        } finally {
+            if (!processedSuccessfully) {
+                console.log('🔁 Order processing incomplete, allowing retry when new data arrives.');
+            }
+            this.orderProcessed = false;
         }
     }
-    
+
+    normalizeKeys(data) {
+        if (Array.isArray(data)) {
+            return data.map(item => this.normalizeKeys(item));
+        }
+        if (data && typeof data === 'object') {
+            const normalized = {};
+            Object.keys(data).forEach(key => {
+                const safeKey = key.replace(/\s+/g, '');
+                normalized[safeKey] = this.normalizeKeys(data[key]);
+            });
+            return normalized;
+        }
+        return data;
+    }
+
     // Map a possibly spaced-out name (e.g., "T eh tarik") to a menu item
     getCanonicalMenuName(rawName, menuItems) {
         if (!rawName) return null;
@@ -158,6 +194,9 @@ class SimpleVoiceToText {
         
         lines.forEach(line => {
             console.log('Processing line:', line);
+            if (line.includes('"')) {
+                return;
+            }
             // Match patterns for Malaysian menu format: "- Teh ais: RM3.00"
             // Also match: "Item Name - $price", "Item Name: $price", "Item Name $price"
             const menuMatch = line.match(/^-?\s*([^-:$]+?)[\s\-:]*(?:RM|rm|\$)?(\d+\.?\d*)/);
@@ -455,10 +494,10 @@ class SimpleVoiceToText {
         console.log('🔍 Current full transcription:', this.fullTranscription);
         console.log('🔍 Contains "Subtotal:"?', this.fullTranscription.includes('Subtotal:'));
         
-        // If transcription contains complete JSON (ends with ```), process the order
-        if (this.fullTranscription.includes('```json') && this.fullTranscription.includes('}\n```')) {
-            console.log('✅ Processing order with complete JSON detected');
-            this.processCompleteOrder(this.fullTranscription);
+        // If transcription contains a complete JSON code block, process the order
+        const jsonBlocks = this.fullTranscription.match(/```json[\s\S]*?```/g);
+        if (jsonBlocks && jsonBlocks.length > 0) {
+            this.processCompleteOrder(jsonBlocks[jsonBlocks.length - 1]);
         }
         
         this.transcription.scrollTop = this.transcription.scrollHeight;
