@@ -5,14 +5,12 @@ class POSCashier {
         this.totalSales = 0;
         this.totalOrders = 0;
         this.paidAmount = 0;
-        this.isVoiceRecording = false;
-        
         // WebSocket for receiving orders from voice app
         this.webSocket = null;
         this.connectToWebSocket();
         
         this.updateDisplay();
-        this.initVoice();
+        this.setupPushToTalk();
     }
     
     connectToWebSocket() {
@@ -130,108 +128,127 @@ class POSCashier {
     }
 
     // Voice functionality
-    async initVoice() {
-        try {
-            const response = await fetch('/api/config');
-            const config = await response.json();
-            this.apiKey = config.apiKey;
-            
-            if (this.apiKey && this.apiKey !== 'your_api_key_here') {
-                console.log('Voice control ready');
-            } else {
-                console.warn('API key not configured');
-            }
-        } catch (error) {
-            console.error('Failed to load voice config:', error);
-        }
-    }
+    setupPushToTalk() {
+        this.voiceButton = document.getElementById('pushToTalkBtn');
+        this.voiceStatusElement = document.getElementById('voiceStatus');
+        this.clearCartBtn = document.getElementById('clearCartBtn');
+        this.clearTranscriptionBtn = document.getElementById('clearTranscriptionBtn');
 
-    async startVoiceRecording() {
-        if (!this.apiKey || this.apiKey === 'your_api_key_here') {
-            alert('Please configure Google API key first');
+        if (!this.voiceButton) {
             return;
         }
 
-        try {
-            this.audioStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    sampleRate: 16000,
-                    channelCount: 1,
-                    echoCancellation: true,
-                    noiseSuppression: true
+        if (this.clearCartBtn) {
+            this.clearCartBtn.addEventListener('click', () => clearAll());
+        }
+
+        this.voiceButton.disabled = true;
+        if (this.clearTranscriptionBtn) {
+            this.clearTranscriptionBtn.disabled = true;
+        }
+        this.voiceButton.classList.remove('recording');
+        this.voiceButton.textContent = '🎤 Loading voice...';
+        this.updateVoiceStatus('Loading voice model...');
+
+        const ensureVoiceApp = () => {
+            if (window.voiceApp) {
+                this.voiceApp = window.voiceApp;
+                this.attachPushToTalkHandlers();
+                this.updateVoiceStatus('Idle');
+                this.voiceButton.disabled = false;
+                this.voiceButton.textContent = '🎤 Hold to Talk';
+                if (this.clearTranscriptionBtn) {
+                    this.clearTranscriptionBtn.disabled = false;
                 }
-            });
+            } else {
+                setTimeout(ensureVoiceApp, 200);
+            }
+        };
 
-            this.audioContext = new (window.AudioContext || window.webkitAudioContext)({
-                sampleRate: 16000
+        ensureVoiceApp();
+    }
+
+    attachPushToTalkHandlers() {
+        const start = (event) => {
+            event.preventDefault();
+            this.startPushToTalk();
+        };
+
+        const stop = (event) => {
+            event.preventDefault();
+            this.stopPushToTalk();
+        };
+
+        this.voiceButton.addEventListener('mousedown', start);
+        this.voiceButton.addEventListener('touchstart', start, { passive: false });
+        window.addEventListener('mouseup', stop);
+        window.addEventListener('touchend', stop);
+        window.addEventListener('touchcancel', stop);
+        this.voiceButton.addEventListener('mouseleave', stop);
+        this.voiceButton.addEventListener('keydown', (event) => {
+            if (event.key === ' ' || event.key === 'Enter') {
+                event.preventDefault();
+                this.startPushToTalk();
+            }
+        });
+        this.voiceButton.addEventListener('keyup', (event) => {
+            if (event.key === ' ' || event.key === 'Enter') {
+                event.preventDefault();
+                this.stopPushToTalk();
+            }
+        });
+        this.voiceButton.addEventListener('contextmenu', (event) => event.preventDefault());
+
+        if (this.clearTranscriptionBtn) {
+            this.clearTranscriptionBtn.addEventListener('click', () => {
+                if (this.voiceApp && typeof this.voiceApp.clearTranscription === 'function') {
+                    this.voiceApp.clearTranscription();
+                }
+                this.updateVoiceStatus('Transcript cleared');
+                setTimeout(() => this.updateVoiceStatus('Idle'), 800);
             });
-            
-            this.source = this.audioContext.createMediaStreamSource(this.audioStream);
-            this.processor = this.audioContext.createScriptProcessor(4096, 1, 1);
-            
-            // Simple voice recognition simulation
-            this.processor.onaudioprocess = (event) => {
-                // In a real implementation, this would process audio and send to Gemini API
-                // For now, just show recording state
-            };
-            
-            this.source.connect(this.processor);
-            this.processor.connect(this.audioContext.destination);
-            
-            this.isVoiceRecording = true;
-            this.updateVoiceButton();
-            
-            // Simulate voice commands after 3 seconds
-            setTimeout(() => {
-                this.simulateVoiceCommand();
-            }, 3000);
-            
+        }
+    }
+
+    async startPushToTalk() {
+        if (!this.voiceApp || this.voiceApp.isRecording) {
+            return;
+        }
+
+        this.voiceButton.classList.add('recording');
+        this.voiceButton.textContent = '🎤 Listening...';
+        this.updateVoiceStatus('Listening...');
+
+        try {
+            await this.voiceApp.startRecording();
         } catch (error) {
-            console.error('Voice recording failed:', error);
-            alert('Microphone access denied or not available');
+            console.error('Failed to start push-to-talk recording:', error);
+            this.updateVoiceStatus('Microphone error');
+            this.voiceButton.classList.remove('recording');
+            this.voiceButton.textContent = '🎤 Hold to Talk';
         }
     }
 
-    stopVoiceRecording() {
-        if (this.audioStream) {
-            this.audioStream.getTracks().forEach(track => track.stop());
+    stopPushToTalk() {
+        if (!this.voiceApp) {
+            return;
         }
-        if (this.processor) {
-            this.processor.disconnect();
-        }
-        if (this.source) {
-            this.source.disconnect();
-        }
-        if (this.audioContext) {
-            this.audioContext.close();
-        }
-        
-        this.isVoiceRecording = false;
-        this.updateVoiceButton();
-    }
 
-    simulateVoiceCommand() {
-        // Simulate random voice commands
-        const commands = [
-            { name: 'Coffee', price: 4.50, quantity: 1 },
-            { name: 'Burger', price: 12.99, quantity: 1 },
-            { name: 'Fries', price: 5.50, quantity: 2 },
-            { name: 'Soda', price: 2.99, quantity: 1 }
-        ];
-        
-        const command = commands[Math.floor(Math.random() * commands.length)];
-        this.addItem(command.name, command.price, command.quantity);
-        this.stopVoiceRecording();
-    }
-
-    updateVoiceButton() {
-        const btn = document.getElementById('voiceBtn');
-        if (this.isVoiceRecording) {
-            btn.textContent = '⏹️ Stop';
-            btn.classList.add('recording');
+        if (this.voiceApp.isRecording) {
+            this.voiceApp.stopRecording();
+            this.updateVoiceStatus('Processing...');
+            setTimeout(() => this.updateVoiceStatus('Idle'), 800);
         } else {
-            btn.textContent = '🎤 Start';
-            btn.classList.remove('recording');
+            this.updateVoiceStatus('Idle');
+        }
+
+        this.voiceButton.classList.remove('recording');
+        this.voiceButton.textContent = '🎤 Hold to Talk';
+    }
+
+    updateVoiceStatus(message) {
+        if (this.voiceStatusElement) {
+            this.voiceStatusElement.textContent = message;
         }
     }
 
@@ -275,6 +292,10 @@ class POSCashier {
         this.items = [];
         this.paidAmount = 0;
         this.updateDisplay();
+        if (this.voiceApp && typeof this.voiceApp.clearTranscription === 'function') {
+            this.voiceApp.clearTranscription();
+            this.updateVoiceStatus('Cart cleared');
+        }
     }
 
     // Payment calculations
@@ -503,14 +524,6 @@ class POSCashier {
 }
 
 // Global functions for HTML onclick handlers
-function toggleVoice() {
-    if (posSystem.isVoiceRecording) {
-        posSystem.stopVoiceRecording();
-    } else {
-        posSystem.startVoiceRecording();
-    }
-}
-
 function clearAll() {
     if (confirm('Clear all items?')) {
         posSystem.clearAll();
@@ -539,12 +552,6 @@ function cancelAddItem() {
 
 function addCustomItem() {
     posSystem.addCustomItem();
-}
-
-function testAddItem() {
-    console.log('🧪 TEST: Adding test item to POS');
-    posSystem.addItem('Test Pizza', 15.99, 2);
-    alert('Test item added! Check if it appears in the items list.');
 }
 
 // Initialize POS system

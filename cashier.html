@@ -369,6 +369,12 @@
             gap: 0.5rem;
             margin-bottom: 1rem;
         }
+
+        .voice-status {
+            font-size: 0.875rem;
+            color: #9ca3af;
+            margin-bottom: 1rem;
+        }
         
         .voice-btn {
             background: linear-gradient(45deg, #dc2626, #b91c1c);
@@ -381,7 +387,12 @@
             transition: all 0.2s;
         }
         
-        .voice-btn:hover {
+                .voice-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+.voice-btn:hover {
             transform: translateY(-1px);
             box-shadow: 0 2px 8px rgba(220, 38, 38, 0.4);
         }
@@ -557,11 +568,13 @@
                 <div class="voice-header">Voice Control</div>
                 
                 <div class="voice-controls">
-                    <button class="voice-btn" id="voiceBtn" onclick="toggleVoice()">🎤 Start</button>
-                    <button class="voice-btn" onclick="clearAll()">🗑️ Clear</button>
-                    <button class="voice-btn" onclick="testAddItem()" style="background: #059669;">🧪 Test</button>
+                    <button class="voice-btn" id="pushToTalkBtn" type="button">🎤 Hold to Talk</button>
+                    <button class="voice-btn" id="clearCartBtn" type="button">🗑️ Clear Cart</button>
+                    <button class="voice-btn" id="clearTranscriptionBtn" type="button" style="background: #1f2937;">🧹 Clear Transcript</button>
                 </div>
-                
+
+                <div class="voice-status" id="voiceStatus">Idle</div>
+
                 <div class="add-item-section">
                     <button class="btn-small btn-secondary" onclick="toggleAddForm()">+ Add Item</button>
                     
@@ -579,6 +592,147 @@
         </div>
     </div>
 
+    <div id="voice-app-hidden" style="display: none;">
+        <button id="startBtn" type="button">Start</button>
+        <button id="stopBtn" type="button">Stop</button>
+        <button id="clearBtn" type="button">Clear</button>
+        <div id="status">
+            <span class="connection-status disconnected" id="connectionStatus"></span>
+            <span id="statusText">Initialising...</span>
+        </div>
+        <textarea id="promptInput" style="width:0;height:0;opacity:0;">## Prompt for Gemini POS
+
+You are an AI assistant for a Malaysian restaurant POS system.
+Your job is to listen to informal **Malaysian slang orders** (spoken or typed) and convert them into **structured JSON**.
+
+### Rules:
+
+1. Match items exactly to the menu below (use `name` and `base_price` from menu).
+2. Detect **quantities** from slang (e.g. *"lima" = 5*, *"dua" = 2*, *"satu" = 1*).
+3. Detect **modifications**:
+
+   * "tak nak manis" / "kurang manis" → `kurang manis`, `price_adjustment = -0.20`
+   * "ikat tepi" / "ikat mati" → no charge
+   * "dalam mangkuk" → `+0.50`
+4. Put modifications inside `modifications` with field:
+
+   {"name":"kurang manis","price_adjustment":-0.20,"applies_to_quantity":1}
+
+5. If modification applies only to some of the order, specify `applies_to_quantity`.
+
+### Output format:
+
+{"items":[{"name":"<menu item>","quantity":<number>,"base_price":<price from menu>,"modifications":[]} ]}
+
+---
+
+## Menu
+
+### Rice & Base
+
+* Nasi putih (white rice): RM2.00
+
+### Chicken (Ayam)
+
+* Ayam masak lemak cili api: RM6.00
+* Ayam goreng lemon madu: RM6.50
+* Ayam masak sambal: RM6.00
+* Ayam masak merah: RM6.50
+* Ayam goreng panas: RM5.50
+* Ayam sambal hijau: RM6.00
+* Ayam masak kicap: RM6.00
+* Ayam percik: RM6.50
+* Ayam bakar: RM6.00
+* Ayam kari: RM6.00
+
+### Fish (Ikan)
+
+* Ikan patin tempoyak daun kesing: RM11.00
+* Ikan baung masak tempoyak: RM9.50
+* Ikan bawal emas masak kari: RM9.00
+* Ikan cencaru bakar sambal: RM7.00
+* Ikan keli salai masak lemak: RM8.50
+* Ikan goreng sambal hijau: RM7.00
+* Ikan bilis goreng campur: RM4.00
+* Ikan tenggiri masak kari: RM10.00
+* Ikan merah asam pedas: RM11.00
+* Ikan keli goreng sambal: RM7.00
+* Ikan merah masak kari: RM11.00
+* Ikan pari asam pedas: RM9.00
+* Ikan patin pais bakar: RM10.00
+* Ikan patin tempoyak: RM10.00
+* Ikan masak taucu: RM8.00
+* Ikan bakar: RM8.00
+
+### Seafood (Makanan Laut)
+
+* Siput sedut masak lemak cili api: RM8.00
+* Udang masak lemak cili api: RM10.00
+* Telur ikan masak lemak: RM12.00
+* Sotong masak sambal: RM9.00
+* Sotong masak kicap: RM9.00
+* Ketam masak lemak: RM12.00
+* Sotong masak kuah: RM9.00
+* Udang cili hijau: RM10.00
+* Udang sambal: RM10.00
+* Sotong bakar: RM9.00
+* Kerang rebus: RM7.00
+* Lala sambal: RM8.00
+
+### Beef/Offal/Soups
+
+* Tunjang lembu masak lemak: RM9.00
+* Daging salai masak lemak: RM10.00
+* Limpa masak rempah: RM8.00
+* Perut masak lemak: RM8.50
+* Paru goreng cili: RM6.00
+* Daging sambal: RM8.50
+* Hati goreng cili: RM6.00
+* Sup kambing (bowl): RM10.00
+* Sup tulang (bowl): RM10.00
+
+### Vegetables & Add-ons
+
+* Sayur campur (portion): RM1.50
+* Ulam & sambal belacan: RM0.50
+* Telur dadar: RM2.00
+* Telur mata: RM2.00
+* Roti canai: RM1.50
+
+### Drinks (Minuman)
+
+* Teh ais: RM3.00
+* Teh tarik: RM2.50
+* Teh O panas: RM2.00
+* Teh O ais limau: RM3.00
+* Limau panas: RM2.50
+* Limau ais: RM3.00
+* Sirap bandung: RM3.50
+* Sirap limau: RM3.00
+* Kopi panas: RM2.50
+* Kopi ais: RM3.00
+* Milo panas: RM3.50
+* Milo ais: RM4.00
+* Nescafe panas: RM3.00
+* Nescafe ais: RM3.50
+* Horlicks panas: RM3.50
+* Horlicks ais: RM4.00
+* Barli panas: RM4.00
+* Barli ais: RM4.50
+* Laici (canned): RM4.50
+* Soya cincau: RM4.50
+* Air mineral (bottle): RM2.00
+* Air kosong (cup): RM0.50
+
+
+
+---
+
+IMPORTANT: Please do not ask any question. You are a backend system. No one read your messages.</textarea>
+        <div id="transcription"><em>Your transcription will appear here...</em></div>
+    </div>
+
+    <script type="module" src="/voice-app.js"></script>
     <script type="application/javascript" src="/cashier.js"></script>
 </body>
 </html>
